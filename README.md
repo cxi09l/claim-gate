@@ -1,6 +1,8 @@
-# Claim Gate
+# RedReceipt
 
-A pull request says "this fixes the bug". Claim Gate makes it prove that, before a maintainer spends an hour on it.
+A pull request says "this fixes the bug". RedReceipt makes it prove that, before a maintainer spends an hour on it.
+
+**Status: v0.1.0, early.** One test command per repository, no flake history yet, no comment posting. It is in use on its author's own repositories first.
 
 For the tests a pull request adds or changes, it runs them twice:
 
@@ -10,8 +12,8 @@ For the tests a pull request adds or changes, it runs them twice:
 A test that passes without the fix proves nothing, and the receipt says exactly that. Nothing here judges who wrote the code or how. It only asks whether the claim holds.
 
 ```
-$ node claim-gate.mjs --repo . --base origin/main --test-cmd "npm test -- {tests}"
-claim-gate: verified
+$ node redreceipt.mjs --repo . --base origin/main --test-cmd "npm test -- {tests}"
+redreceipt: verified
   base 4d063b29 → exit 1
   head 236c65ee → exit 0
 ```
@@ -75,11 +77,11 @@ A test that passes without the fix produces the opposite verdict:
 - `assertions-removed`: the change removes more assertion lines than it adds.
 - `test-removed`: the change deletes test files.
 - `claim-mismatch`: the description claims a fix and no source file changed.
-- `config-from-pr`: the pull request edits `.claim-gate.json`; it was ignored and the base version was used.
+- `config-from-pr`: the pull request edits `.redreceipt.json`; it was ignored and the base version was used.
 
 ## Configuration
 
-`.claim-gate.json` on the **base branch** (never from the pull request):
+`.redreceipt.json` on the **base branch** (never from the pull request):
 
 ```json
 {
@@ -106,7 +108,7 @@ Never run this on `pull_request_target` with a write token. See [DESIGN.md](DESI
 ## Use as a GitHub Action
 
 ```yaml
-name: claim-gate
+name: redreceipt
 on: pull_request
 permissions:
   contents: read
@@ -116,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: cxi09l/claim-gate@main
+      - uses: cxi09l/redreceipt@main
         with:
           test-command: 'npm test -- {tests}'
           image: 'node:22'
@@ -127,7 +129,7 @@ Start it in shadow mode (the job may fail, nothing is blocked), watch the receip
 ## Tests
 
 ```
-node --test claim-gate.test.mjs
+node --test redreceipt.test.mjs
 ```
 
 Ten tests: glob matching, classification, the verdict table, the diff checks, receipt sanitisation, and four end-to-end runs against throwaway git repositories (a real fix, a test that proves nothing, a fix with no test, and a pull request that tries to loosen the gate through its own config).
