@@ -33,6 +33,10 @@ inputs:
     description: Per-run timeout.
     required: false
     default: '900'
+  sandbox:
+    description: 'docker (default) runs the tests in a container with no network. Use none only when the job itself is the boundary, such as a browser or service the tests need; the workflow must then run on ephemeral runners with no secrets.'
+    required: false
+    default: docker
 
 outputs:
   verdict:
@@ -52,11 +56,12 @@ runs:
         CLAIM_GATE_SOURCE: ${{ inputs.source }}
       run: |
         set -euo pipefail
-        args=(--repo "$GITHUB_WORKSPACE" --head HEAD --sandbox docker --image "${{ inputs.image }}" --timeout "${{ inputs.timeout-seconds }}" --json redreceipt.json --receipt redreceipt.md)
+        args=(--repo "$GITHUB_WORKSPACE" --head HEAD --sandbox "${{ inputs.sandbox }}" --image "${{ inputs.image }}" --timeout "${{ inputs.timeout-seconds }}" --json redreceipt.json --receipt redreceipt.md)
         if [ -n "${{ inputs.tests }}" ]; then args+=(--tests "${{ inputs.tests }}"); fi
         if [ -n "${{ inputs.support }}" ]; then args+=(--support "${{ inputs.support }}"); fi
         if [ -n "${{ inputs.source }}" ]; then args+=(--source "${{ inputs.source }}"); fi
         if [ -n "${{ inputs.claim-file }}" ]; then args+=(--claim "${{ inputs.claim-file }}"); fi
+        if [ "${{ inputs.sandbox }}" = "none" ]; then args+=(--allow-unsandboxed); fi
         set +e
         node "${{ github.action_path }}/redreceipt.mjs" "${args[@]}" --test-cmd "${{ inputs.test-command }}"
         code=$?
