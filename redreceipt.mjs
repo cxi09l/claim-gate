@@ -13,29 +13,37 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile, readFile, symlink, stat } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, symlink, stat, readdir, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 const HELP = `redreceipt ${VERSION} — make a bug-fix pull request prove its own claim
 
   node redreceipt.mjs --test-cmd "npm test -- {tests}" [options]
+  node redreceipt.mjs --stack go [options]
+  node redreceipt.mjs init [--stack auto|node|python|go|rust] [--write]
 
 Options
   --repo DIR             Repository to inspect (default: .)
   --base REF             Base ref (default: origin/main, main, origin/master, master, else HEAD~1)
   --head REF             Head ref (default: HEAD)
-  --test-cmd CMD         Command that runs the tests; {tests} is replaced with the changed test paths.
-                         Defaults to testCmd in .redreceipt.json on the base commit.
+  --test-cmd CMD         Command that runs the tests. Placeholders: {tests} (changed test files),
+                         {test-dirs} (directories holding them). Defaults to testCmd in .redreceipt.json
+                         on the base commit, then to the --stack preset.
+  --stack NAME           auto|node|python|go|rust. Supplies the image and a default test command;
+                         auto detects the stack from the repository. Default: auto.
+  --setup-cmd CMD        Command that installs dependencies, run once before the tests in each tree
+                         (for example "npm ci" or "pip install -e ."). Defaults to setupCmd in the config.
   --claim FILE           File holding the pull request description, for the claim/diff check
   --tests GLOBS          Operator override for test file patterns (comma separated)
   --support GLOBS        Operator override for test fixture patterns (comma separated)
   --source GLOBS         Operator override for source file patterns (comma separated)
   --sandbox docker|none  Where the code runs (default: docker)
   --image IMAGE          Container image for the sandbox (or sandbox.image in the config)
+  --network none|bridge  Network for the sandbox container (default: none; bridge only for dependency installs)
   --timeout SECONDS      Per-run timeout (default: 900, or sandbox.timeoutSeconds in the config)
   --allow-unsandboxed    Run without a sandbox. Local use only; never in CI.
   --json FILE            Write the machine-readable result
@@ -84,6 +92,7 @@ const CONFIG_PATH = '.redreceipt.json';
 
 const DEFAULTS = {
   testCmd: null,
+  setupCmd: null,
   tests: ['test/**', 'tests/**', '**/*.test.*', '**/*.spec.*', '**/*_test.go', '**/test_*.py'],
   support: ['fixtures/**', '**/fixtures/**', 'testdata/**', '**/testdata/**', '__fixtures__/**'],
   source: ['src/**', 'lib/**', 'app/**', 'pkg/**', 'cmd/**', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.go', '*.py', '*.rs', '*.java', '*.rb', '*.php', '*.c', '*.cc', '*.h'],
@@ -91,6 +100,61 @@ const DEFAULTS = {
   requireTest: true,
   sandbox: { mode: 'docker', image: null, memory: '2g', cpus: '2', pidsLimit: 512, network: 'none', timeoutSeconds: 900 },
 };
+
+// ---------------------------------------------------------------------------
+// Stacks
+// ---------------------------------------------------------------------------
+// A repo should not have to hand-write a test command to get its first receipt.
+// Each preset is only a starting point: .redreceipt.json on the base branch, then
+// --test-cmd, win over it, and both are operator-controlled.
+export const STACKS = {
+  node: { image: 'node:22', testCmd: 'npm test -- {tests}', markers: ['package.json'], needsDeps: true },
+  python: { image: 'python:3.12', testCmd: 'python -m pytest -q {tests}', markers: ['pyproject.toml', 'setup.py', 'setup.cfg', 'tox.ini', 'pytest.ini', 'requirements.txt'], needsDeps: true },
+  go: { image: 'golang:1.26', testCmd: 'go test {test-dirs}', markers: ['go.mod'], needsDeps: true },
+  rust: { image: 'rust:1', testCmd: 'cargo test', markers: ['Cargo.toml'], needsDeps: true },
+};
+
+async function exists(target) {
+  try { await stat(target); return true; } catch { return false; }
+}
+
+export async function detectStack(repoDir) {
+  for (const [name, preset] of Object.entries(STACKS)) {
+    for (const marker of preset.markers) {
+      if (await exists(path.join(repoDir, marker))) return name;
+    }
+  }
+  // No manifest: fall back to the test files that are actually there.
+  for (const [name, pattern] of [['go', /\.go$/], ['python', /\.py$/], ['node', /\.(mjs|cjs|js|ts)$/], ['rust', /\.rs$/]]) {
+    const found = await findFile(repoDir, pattern, 2);
+    if (found) return name;
+  }
+  return null;
+}
+
+async function findFile(dir, pattern, depth) {
+  if (depth < 0) return null;
+  let entries;
+  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return null; }
+  for (const entry of entries) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (entry.isFile() && pattern.test(entry.name)) return path.join(dir, entry.name);
+  }
+  for (const entry of entries) {
+    if (entry.name === '.git' || entry.name === 'node_modules' || !entry.isDirectory()) continue;
+    const found = await findFile(path.join(dir, entry.name), pattern, depth - 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+export async function resolveStack(name, repoDir) {
+  const requested = name && name !== 'auto' ? name : await detectStack(repoDir);
+  if (!requested) return { stack: null, image: null, testCmd: null };
+  const preset = STACKS[requested];
+  if (!preset) throw new Error(`unknown stack "${requested}": use auto, ${Object.keys(STACKS).join(', ')}`);
+  return { stack: requested, image: preset.image, testCmd: preset.testCmd };
+}
 
 function merge(base, override) {
   const out = { ...base };
@@ -205,7 +269,9 @@ function dockerArgs({ image, workdir, command, sandbox }) {
   if (sandbox.cpus) args.push('--cpus', String(sandbox.cpus));
   if (sandbox.pidsLimit) args.push('--pids-limit', String(sandbox.pidsLimit));
   args.push('--read-only');
-  args.push('--tmpfs', '/tmp:rw,noexec,nosuid,size=512m');
+  // exec is allowed on /tmp because toolchains compile and then run a binary there (go test).
+  // The code under test is already untrusted: it runs as nobody, with a read-only root and no secrets.
+  args.push('--tmpfs', '/tmp:rw,nosuid,nodev,size=1g');
   args.push('-v', `${workdir}:/work`);
   args.push('-w', '/work');
   args.push('--user', sandbox.user || '65534:65534');
@@ -220,13 +286,13 @@ function hasDocker() {
   return probe.status === 0;
 }
 
-function runCommand({ command, cwd, timeoutSeconds, sandbox, image, allowUnsandboxed }) {
+function runCommand({ command, cwd, timeoutSeconds, sandbox, image, network, allowUnsandboxed }) {
   const started = Date.now();
   let argv;
   let usedSandbox = 'none';
   if (sandbox === 'docker') {
     if (!image) throw new Error('sandbox "docker" needs an image (set sandbox.image in .redreceipt.json or pass --image)');
-    argv = { cmd: 'docker', args: dockerArgs({ image, workdir: cwd, command, sandbox: sandboxOptions(image, timeoutSeconds) }) };
+    argv = { cmd: 'docker', args: dockerArgs({ image, workdir: cwd, command, sandbox: sandboxOptions(image, timeoutSeconds, network) }) };
     usedSandbox = 'docker';
   } else {
     if (!allowUnsandboxed) throw new Error('refusing to run pull-request code outside a sandbox: pass --sandbox docker, or --allow-unsandboxed to accept the risk locally');
@@ -250,8 +316,18 @@ function runCommand({ command, cwd, timeoutSeconds, sandbox, image, allowUnsandb
   };
 }
 
-function sandboxOptions(image, timeoutSeconds) {
-  return { image, network: 'none', memory: '2g', cpus: '2', pidsLimit: 512, timeoutSeconds };
+function sandboxOptions(image, timeoutSeconds, network) {
+  return { image, network: network || 'none', memory: '2g', cpus: '2', pidsLimit: 512, timeoutSeconds };
+}
+
+// A run that failed because it could not reach the network looks like every other red run.
+// Say so in the receipt instead of leaving the operator to read the log.
+const NETWORK_HINTS = /dial tcp|no such host|Temporary failure in name resolution|network is unreachable|ENOTFOUND|EAI_AGAIN|Could not resolve host|Could not find a version that satisfies|proxyconnect|Failed to establish a new connection/i;
+
+export function looksNetworkBlocked(run) {
+  if (!run) return false;
+  const text = `${run.stdout || ''}\n${run.stderr || ''}`;
+  return NETWORK_HINTS.test(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -329,6 +405,11 @@ export function renderReceipt(result) {
   lines.push('');
   lines.push(`**${VERDICT_TITLE[result.verdict] || result.verdict}**`);
   lines.push('');
+  const proof = proofLine(result);
+  if (proof) {
+    lines.push(proof);
+    lines.push('');
+  }
   lines.push('| Check | Result |');
   lines.push('| --- | --- |');
   lines.push(`| Base commit (without the fix) | ${cell(describeRun(result.baseRun, 'red expected'))} |`);
@@ -361,6 +442,16 @@ export function renderReceipt(result) {
   return lines.join('\n') + '\n';
 }
 
+// The one line a reviewer reads before anything else: red without the fix, green with it.
+export function proofLine(result) {
+  const base = result.baseRun;
+  const head = result.headRun;
+  if (!base || !head) return '';
+  const mark = (run) => (run.exitCode === 0 ? '✅ pass' : run.timedOut ? '⏱ timeout' : '❌ fail');
+  const seconds = (run) => `${(run.durationMs / 1000).toFixed(1)}s`;
+  return `\`without the fix\` ${mark(base)} (exit ${base.exitCode}, ${seconds(base)}) → \`with the fix\` ${mark(head)} (exit ${head.exitCode}, ${seconds(head)})`;
+}
+
 function describeRun(run, expected) {
   if (!run) return `not run (${expected})`;
   if (run.timedOut) return `timed out after ${Math.round(run.durationMs / 1000)}s`;
@@ -382,10 +473,13 @@ function parseArgs(argv) {
     else if (arg === '--head') options.head = next();
     else if (arg === '--test-cmd') options.testCmd = next();
     else if (arg === '--claim') options.claim = next();
+    else if (arg === '--setup-cmd') options.setupCmd = next();
     else if (arg === '--tests') options.tests = next().split(',').map((v) => v.trim()).filter(Boolean);
     else if (arg === '--support') options.support = next().split(',').map((v) => v.trim()).filter(Boolean);
     else if (arg === '--source') options.source = next().split(',').map((v) => v.trim()).filter(Boolean);
     else if (arg === '--sandbox') options.sandbox = next();
+    else if (arg === '--stack') options.stack = next();
+    else if (arg === '--network') options.network = next();
     else if (arg === '--image') options.image = next();
     else if (arg === '--timeout') options.timeout = Number(next());
     else if (arg === '--allow-unsandboxed') options.allowUnsandboxed = true;
@@ -397,6 +491,8 @@ function parseArgs(argv) {
     else throw new Error(`Unexpected argument: ${arg}`);
   }
   if (!['docker', 'none'].includes(options.sandbox)) throw new Error('--sandbox must be docker or none');
+  if (options.network && !['none', 'bridge'].includes(options.network)) throw new Error('--network must be none or bridge');
+  if (options.stack && !['auto', ...Object.keys(STACKS)].includes(options.stack)) throw new Error(`--stack must be auto, ${Object.keys(STACKS).join(', ')}`);
   return options;
 }
 
@@ -411,6 +507,16 @@ function quoteList(paths) {
   return paths.map((file) => (/\s/.test(file) ? JSON.stringify(file) : file)).join(' ');
 }
 
+// {tests} is the changed test files, which pytest and node accept. Go takes packages,
+// not files, so {test-dirs} expands to the directories that hold the changed tests.
+export function expandCommand(template, tests) {
+  const dirs = [...new Set(tests.map((file) => path.posix.dirname(file)))].map((dir) => (dir === '.' ? './' : `./${dir}`));
+  let command = String(template);
+  if (command.includes('{tests}')) command = command.replaceAll('{tests}', quoteList(tests));
+  if (command.includes('{test-dirs}')) command = command.replaceAll('{test-dirs}', quoteList(dirs.length ? dirs : ['./']));
+  return command;
+}
+
 export function classify(files, config) {
   const live = files.filter((file) => file.status !== 'deleted');
   return {
@@ -422,8 +528,15 @@ export function classify(files, config) {
   };
 }
 
-export function decide({ tests, baseRun, headRun }) {
-  if (!tests.length) return 'no_test';
+export function decide({ tests, baseRun, headRun, sourceFiles = null, claimText = null }) {
+  if (!tests.length) {
+    // Nothing to prove: a docs-only or test-only change is not a failed receipt, and neither is a
+    // change whose description makes no fix claim. A required check must not go red on a typo fix.
+    // claimText null means no description was supplied, so the gate cannot tell: keep it strict.
+    if (sourceFiles !== null && sourceFiles.length === 0) return 'skipped';
+    if (sourceFiles !== null && claimText !== null && !FIX_CLAIM.test(claimText)) return 'skipped';
+    return 'no_test';
+  }
   if (!baseRun || !headRun) return 'inconclusive';
   if (baseRun.timedOut || headRun.timedOut) return 'inconclusive';
   const baseRed = baseRun.exitCode !== 0;
@@ -444,6 +557,115 @@ async function linkDependencies(repoDir, treeDir) {
       await stat(from);
       await symlink(from, to, 'dir');
     } catch { /* absent, or already there */ }
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// init — write the one workflow file a repository needs
+// ---------------------------------------------------------------------------
+export function renderWorkflow({ stack, comment, testCmd }) {
+  const lines = [];
+  lines.push('# RedReceipt: a bug-fix pull request has to prove its claim.');
+  lines.push('# It runs the tests the pull request adds or changes twice, without and with the fix:');
+  lines.push('# red without the fix, green with it. Docs-only and non-fix changes are skipped.');
+  lines.push('# https://github.com/cxi09l/redreceipt');
+  lines.push('name: RedReceipt');
+  lines.push('');
+  lines.push('on:');
+  lines.push('  pull_request:');
+  lines.push('');
+  lines.push('permissions:');
+  lines.push('  contents: read');
+  if (comment) lines.push('  pull-requests: write');
+  lines.push('');
+  lines.push('concurrency:');
+  lines.push('  group: redreceipt-${{ github.event.pull_request.number }}');
+  lines.push('  cancel-in-progress: true');
+  lines.push('');
+  lines.push('jobs:');
+  lines.push('  redreceipt:');
+  lines.push('    name: RedReceipt');
+  lines.push('    runs-on: ubuntu-latest');
+  lines.push('    steps:');
+  lines.push('      - uses: actions/checkout@v4');
+  lines.push('        with:');
+  lines.push('          fetch-depth: 0');
+  lines.push('      - uses: cxi09l/redreceipt@main');
+  lines.push('        with:');
+  if (stack) {
+    lines.push(`          stack: ${stack}`);
+    if (testCmd) lines.push(`          test-command: '${testCmd}'`);
+  } else {
+    lines.push('          # no stack detected: name the test command yourself');
+    lines.push('          test-command: \'npm test -- {tests}\'');
+  }
+  if (comment) lines.push('          comment: true');
+  lines.push('');
+  return lines.join('\n');
+}
+
+// A Node repository whose package.json has no test script needs the runner named outright.
+async function suggestedTestCommand(repoDir, preset) {
+  if (preset.stack !== 'node') return null;
+  try {
+    const manifest = JSON.parse(await readFile(path.join(repoDir, 'package.json'), 'utf8'));
+    if (manifest.scripts && manifest.scripts.test) return null;
+  } catch { /* no manifest to read */ }
+  return 'node --test {tests}';
+}
+
+function remoteSlug(repoDir) {
+  try {
+    const url = git(repoDir, ['remote', 'get-url', 'origin']).trim();
+    const match = url.match(/github\.com[:/]+([^/]+)\/([^/.]+)/);
+    return match ? `${match[1]}/${match[2]}` : null;
+  } catch { return null; }
+}
+
+async function runInit(argv) {
+  const options = { repo: '.', stack: 'auto', write: false, force: false, comment: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = () => {
+      const value = argv[++i];
+      if (value === undefined) throw new Error(`${arg} needs a value`);
+      return value;
+    };
+    if (arg === '--repo') options.repo = next();
+    else if (arg === '--stack') options.stack = next();
+    else if (arg === '--comment') options.comment = true;
+    else if (arg === '--write') options.write = true;
+    else if (arg === '--force') options.force = true;
+    else if (arg === '--help' || arg === '-h') { console.log(HELP); return; }
+    else throw new Error(`Unknown option for init: ${arg}`);
+  }
+  const repoDir = path.resolve(options.repo);
+  const preset = await resolveStack(options.stack, repoDir);
+  const testCmd = await suggestedTestCommand(repoDir, preset);
+  const workflow = renderWorkflow({ stack: preset.stack, comment: options.comment, testCmd });
+  const target = path.join(repoDir, '.github', 'workflows', 'redreceipt.yml');
+  const slug = remoteSlug(repoDir);
+  if (!options.write) {
+    process.stdout.write(workflow);
+    if (!preset.stack) console.error('# no stack detected: set test-command in the workflow by hand');
+    return;
+  }
+  if (await exists(target) && !options.force) {
+    throw new Error(`${target} already exists; pass --force to replace it`);
+  }
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, workflow);
+  console.log(`wrote ${path.relative(process.cwd(), target)}${preset.stack ? ` (stack: ${preset.stack})` : ' (no stack detected: set test-command)'}`);
+  console.log('');
+  console.log('Next:');
+  console.log('  1. commit it and open a bug-fix pull request that adds a test');
+  console.log('  2. the check runs on its own; read the job summary for the receipt');
+  console.log('  3. when you trust it, require the RedReceipt check on the branch');
+  if (slug) {
+    console.log('');
+    console.log('Badge for your README:');
+    console.log(`  [![RedReceipt](https://github.com/${slug}/actions/workflows/redreceipt.yml/badge.svg)](https://github.com/${slug}/actions/workflows/redreceipt.yml)`);
   }
 }
 
@@ -477,9 +699,12 @@ async function main() {
   }
   flags.push(...inspectClaim(claimText, classified));
 
-  const testCmd = options.testCmd || config.testCmd;
+  const preset = await resolveStack(options.stack || 'auto', repoDir);
+  const testCmd = options.testCmd || config.testCmd || preset.testCmd;
+  const setupCmd = options.setupCmd || config.setupCmd || '';
   const sandbox = options.sandbox;
-  const image = options.image || config.sandbox.image;
+  const image = options.image || config.sandbox.image || preset.image;
+  const network = options.network || config.sandbox.network || 'none';
   const timeoutSeconds = options.timeout || config.sandbox.timeoutSeconds || 900;
 
   const result = {
@@ -494,8 +719,10 @@ async function main() {
     docs: classified.docs,
     flags,
     configSource,
-    sandbox: sandbox === 'docker' ? `docker ${image || '(no image)'}` : 'none (unsandboxed)',
+    stack: preset.stack,
+    sandbox: sandbox === 'docker' ? `docker ${image || '(no image)'} (network ${network})` : 'none (unsandboxed)',
     command: testCmd,
+    setup: setupCmd || null,
     baseRun: null,
     headRun: null,
     verdict: 'inconclusive',
@@ -518,35 +745,48 @@ async function main() {
       checkoutPathsFrom(baseTree, headRef, [...classified.tests, ...classified.support]);
       await linkDependencies(repoDir, baseTree);
       await linkDependencies(repoDir, headTree);
-      const command = testCmd.includes('{tests}') ? testCmd.replaceAll('{tests}', quoteList(classified.tests)) : testCmd;
-      const runOptions = { command, timeoutSeconds, sandbox, image, allowUnsandboxed: options.allowUnsandboxed };
+      const command = expandCommand(testCmd, classified.tests);
+      const setup = setupCmd ? expandCommand(setupCmd, classified.tests) : '';
+      const full = setup ? `${setup} && ${command}` : command;
+      const runOptions = { command: full, timeoutSeconds, sandbox, image, network, allowUnsandboxed: options.allowUnsandboxed };
       result.baseRun = runCommand({ ...runOptions, cwd: baseTree });
       result.headRun = runCommand({ ...runOptions, cwd: headTree });
     }
-    result.verdict = decide({ tests: classified.tests, baseRun: result.baseRun, headRun: result.headRun });
+    result.verdict = decide({ tests: classified.tests, baseRun: result.baseRun, headRun: result.headRun, sourceFiles: classified.sourceFiles, claimText: options.claim ? claimText : null });
   } finally {
     removeWorktree(repoDir, baseTree);
     removeWorktree(repoDir, headTree);
     await rm(scratch, { recursive: true, force: true });
   }
 
+  if (network === 'none' && (looksNetworkBlocked(result.baseRun) || looksNetworkBlocked(result.headRun))) {
+    flags.push({ code: 'network-blocked', message: 'a run could not reach the network, so dependencies could not be installed; set network: bridge (the container is still sandboxed)' });
+  }
+
   const receipt = renderReceipt(result);
   if (options.json) await writeFile(options.json, JSON.stringify(result, null, 2) + '\n');
   if (options.receipt) await writeFile(options.receipt, receipt);
   if (options.printReceipt) console.log(receipt);
-  if (!options.quiet && !options.printReceipt) {
-    console.log(`redreceipt: ${result.verdict}`);
-    console.log(`  base ${result.base.commit.slice(0, 10)} → ${result.baseRun ? `exit ${result.baseRun.exitCode}` : 'not run'}`);
-    console.log(`  head ${result.head.commit.slice(0, 10)} → ${result.headRun ? `exit ${result.headRun.exitCode}` : 'not run'}`);
-    for (const flag of flags) console.log(`  flag ${flag.code}: ${flag.message}`);
+  if (!options.printReceipt) {
+    console.log(`redreceipt: ${result.verdict}${result.stack ? ` (${result.stack})` : ''}`);
+    if (!options.quiet) {
+      console.log(`  base ${result.base.commit.slice(0, 10)} → ${result.baseRun ? `exit ${result.baseRun.exitCode}` : 'not run'}`);
+      console.log(`  head ${result.head.commit.slice(0, 10)} → ${result.headRun ? `exit ${result.headRun.exitCode}` : 'not run'}`);
+      for (const flag of flags) console.log(`  flag ${flag.code}: ${flag.message}`);
+    }
   }
-  if (result.verdict === 'verified') process.exit(0);
+  if (result.verdict === 'verified' || result.verdict === 'skipped') process.exit(0);
   if (result.verdict === 'inconclusive') process.exit(2);
   process.exit(1);
 }
 
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
+if (invokedDirectly && process.argv[2] === 'init') {
+  runInit(process.argv.slice(3)).catch((error) => {
+    console.error(`redreceipt init: ${error.message}`);
+    process.exit(2);
+  });
+} else if (invokedDirectly) {
   main().catch((error) => {
     console.error(`redreceipt: ${error.message}`);
     process.exit(2);

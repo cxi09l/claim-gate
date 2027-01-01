@@ -18,7 +18,7 @@ For the tests a pull request adds or changes, run them twice:
 1. on the **base commit**, with the pull request's tests and fixtures but none of its source — they must fail;
 2. on the **head commit** — they must pass.
 
-Verdicts: `verified`, `test_does_not_catch`, `fix_broken`, `no_test`, `inconclusive`. Deterministic diff checks add `test-skipped`, `test-focused`, `assertions-removed`, `test-removed`, `claim-mismatch`, `config-from-pr`. The output is a check status, a Markdown receipt, and a JSON file.
+Verdicts: `verified`, `test_does_not_catch`, `fix_broken`, `no_test`, `skipped`, `inconclusive`. Deterministic diff checks add `test-skipped`, `test-focused`, `assertions-removed`, `test-removed`, `claim-mismatch`, `config-from-pr`. The output is a check status, a Markdown receipt, and a JSON file.
 
 ## What it does not do
 
@@ -34,9 +34,14 @@ That restraint is deliberate. Envoy and Kubernetes both allow AI-assisted contri
 
 **Rule 1 — isolation.** Every run happens in a container: `--network none`, `--read-only` root, tmpfs `/tmp`, non-root uid, `--memory`, `--cpus`, `--pids-limit`, and a wall-clock timeout. The pull request's code never executes on the runner host. For hostile repositories, run the job on a VM-backed runner or under gVisor.
 
+Two deliberate relaxations, both opt-in and both visible in the receipt:
+
+- `/tmp` is mounted `rw,nosuid,nodev` without `noexec`. Toolchains compile a binary and then run it (`go test` does exactly this), so `noexec` breaks the languages the gate is meant to support. The code under test already runs as nobody with a read-only root and an empty environment.
+- `network: bridge` allows egress for dependency installs. Without it a container that has no pre-installed modules cannot resolve them, which is the most common first-run failure. The container, the limits, the read-only root and the empty environment all stay. The default is still `none`, and a run that fails because it could not reach the network is flagged `network-blocked` rather than left to the log.
+
 **Rule 2 — no secrets.** The environment is rebuilt from scratch: `PATH`, `HOME`, `CI`, `LANG`, `TZ`. Nothing is inherited. The gate never asks for a token, an API key or a credential, and `pull_request` runs from forks get a read-only token from GitHub regardless. If the project's tests need secrets, they do not belong in this job.
 
-**Rule 3 — a read-only bot.** The workflow needs `contents: read`. The verdict is the job status plus `$GITHUB_STEP_SUMMARY`; no write scope is required to be useful. An optional comment is posted by a separate workflow that runs on the default branch, reads an artifact, and never executes pull-request code. Never run this on `pull_request_target` with a write token: that is the configuration that turns a review bot into a remote-code-execution hole.
+**Rule 3 — a read-only gate.** The gate itself needs `contents: read`. The verdict is the job status plus `$GITHUB_STEP_SUMMARY`, so no write scope is required to be useful. The optional receipt comment runs in a later step of the same job, holds `pull-requests: write`, and touches only the issue-comments API: it never runs, imports or evaluates anything from the change under test, and the step that does run that code never sees the token. On a fork's read-only token the comment fails soft and says so. The stronger shape, for a project that wants it, is a separate `workflow_run` job on the default branch that reads an artifact. Never run this on `pull_request_target` with a write token: that is the configuration that turns a review bot into a remote-code-execution hole.
 
 **Rule 4 — the rules come from the base branch.** `.redreceipt.json` is read with `git show <base>:.redreceipt.json`. A pull request that edits it is ignored and flagged `config-from-pr`. Operator overrides come from the workflow file, not from the change under test.
 
@@ -60,12 +65,21 @@ That restraint is deliberate. Envoy and Kubernetes both allow AI-assisted contri
 
 Entry points, in order of reachability: kubernetes-sigs projects (Kueue, JobSet, Agent-Sandbox), which Kubernetes names as the pilot ground for new AI review tooling; projects that just wrote the rule and cannot enforce it (gptme, Home Assistant, dotnet/maui, which already hand-rolled this check); then larger projects such as Envoy, first on the public-pull-request side.
 
-## Limits of v1
+## Adoption surface (v0.2)
 
-One test command per repository. Languages and frameworks are supported through the command and the `{tests}` placeholder, not through built-in adapters. No monorepo-aware splitting, no flake history, no comment posting from the untrusted job, no cache.
+The gate is only worth anything where maintainers already are, so the packaging carries as much weight as the check.
+
+- **One file.** A repository copies `redreceipt.yml` into `.github/workflows/` and is done, or calls the reusable workflow so the revision stays in one place. `redreceipt init --write` writes it and prints the badge.
+- **No configuration for the common stacks.** `stack: auto` detects Node, Python, Go and Rust from the repository and supplies the image and the test command. The two placeholders cover the disagreement between runners: `{tests}` for files, `{test-dirs}` for Go's package arguments.
+- **A check a maintainer can require.** The job is named `RedReceipt`, so branch protection can require it, and GitHub's own workflow badge is the public signal. This is only safe because of `skipped`: a docs-only change or a change that claims no fix is a pass, so requiring the check does not put a red X on a README typo.
+- **The proof where the reviewer already is.** The receipt is posted as a pull request comment, updated in place, with the red-to-green line first: `without the fix` ❌ exit 1 → `with the fix` ✅ exit 0, and both output tails behind a disclosure.
+
+## Limits
+
+One test command per repository. Stacks are presets over that command, not adapters: a framework with unusual invocation needs `test-command` and possibly `setup-command`. No monorepo-aware splitting, no flake history, no cache.
 
 ## Open questions
 
 - Should the verdict also fail a pull request that deletes a test without replacing it, or is that a reviewer's call?
-- How should a project declare "this change is not a fix" so the gate stays out of the way?
+- ~~How should a project declare "this change is not a fix" so the gate stays out of the way?~~ Answered in v0.2: a change that touches no source file, or whose description makes no fix claim, is `skipped`. The open half is whether a maintainer wants a label to force a receipt on a change that looks like a feature.
 - Does a required claim check make maintainers *more* willing to accept AI-assisted contributions, because the evidence is mechanical? That is testable in a pilot.

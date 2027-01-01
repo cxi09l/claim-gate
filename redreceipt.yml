@@ -1,0 +1,39 @@
+# RedReceipt: a bug-fix pull request has to prove its claim.
+#
+# Copy this file to .github/workflows/redreceipt.yml. Nothing else to configure:
+# the stack is detected from the repository, and a docs-only or non-fix change is skipped.
+#
+# What it does: for the tests a pull request adds or changes, it runs them twice,
+# once on the base commit without the fix (they must fail) and once on the pull request
+# (they must pass). A test that passes without the fix proves nothing, and the receipt says so.
+#
+# https://github.com/cxi09l/redreceipt
+
+name: RedReceipt
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write   # only for the receipt comment; drop it and comment: true together
+
+concurrency:
+  group: redreceipt-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  redreceipt:
+    name: RedReceipt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # the base commit has to be in the clone
+      - uses: cxi09l/redreceipt@main
+        with:
+          # stack: go          # auto-detected; set it when detection guesses wrong
+          comment: true        # post the receipt on the pull request, updated in place
+          # test-command: 'go test {test-dirs}'   # override the stack's default
+          # setup-command: 'npm ci'               # install dependencies first, in both trees
+          # network: bridge                       # only if dependency installs need egress
