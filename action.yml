@@ -1,0 +1,67 @@
+name: Claim Gate
+description: Make a bug-fix pull request prove its own claim. The tests it adds or changes must fail without the fix and pass with it.
+author: cxi09l
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  test-command:
+    description: Command that runs the tests. Use {tests} where the changed test paths belong.
+    required: true
+  image:
+    description: Container image the tests run in. The image must already contain the toolchain.
+    required: false
+    default: node:22
+  tests:
+    description: Comma-separated globs that identify test files (operator setting, never read from the pull request).
+    required: false
+    default: ''
+  support:
+    description: Comma-separated globs for test fixtures that must travel with the tests.
+    required: false
+    default: ''
+  source:
+    description: Comma-separated globs that identify source files.
+    required: false
+    default: ''
+  claim-file:
+    description: Path to a file holding the pull request description, for the claim/diff check.
+    required: false
+    default: ''
+  timeout-seconds:
+    description: Per-run timeout.
+    required: false
+    default: '900'
+
+outputs:
+  verdict:
+    description: verified, test_does_not_catch, fix_broken, no_test or inconclusive
+    value: ${{ steps.gate.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run the claim gate
+      id: gate
+      shell: bash
+      # No token, no secrets, no write permission is needed or accepted here.
+      env:
+        CLAIM_GATE_TESTS: ${{ inputs.tests }}
+        CLAIM_GATE_SUPPORT: ${{ inputs.support }}
+        CLAIM_GATE_SOURCE: ${{ inputs.source }}
+      run: |
+        set -euo pipefail
+        args=(--repo "$GITHUB_WORKSPACE" --head HEAD --sandbox docker --image "${{ inputs.image }}" --timeout "${{ inputs.timeout-seconds }}" --json claim-gate.json --receipt claim-gate.md)
+        if [ -n "${{ inputs.tests }}" ]; then args+=(--tests "${{ inputs.tests }}"); fi
+        if [ -n "${{ inputs.support }}" ]; then args+=(--support "${{ inputs.support }}"); fi
+        if [ -n "${{ inputs.source }}" ]; then args+=(--source "${{ inputs.source }}"); fi
+        if [ -n "${{ inputs.claim-file }}" ]; then args+=(--claim "${{ inputs.claim-file }}"); fi
+        set +e
+        node "${{ github.action_path }}/claim-gate.mjs" "${args[@]}" --test-cmd "${{ inputs.test-command }}"
+        code=$?
+        set -e
+        verdict=$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('claim-gate.json','utf8')).verdict)}catch(e){console.log('inconclusive')}")
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+        { echo "### Claim gate: $verdict"; echo; cat claim-gate.md 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
+        exit $code
