@@ -1,0 +1,58 @@
+# Reusable RedReceipt workflow.
+#
+# A repository that would rather call this than copy the action block adds three lines:
+#
+#   name: RedReceipt
+#   on: pull_request
+#   permissions: { contents: read, pull-requests: write }
+#   jobs:
+#     redreceipt:
+#       uses: cxi09l/redreceipt/.github/workflows/redreceipt.yml@main
+#
+# The copy-paste single file at the repository root (redreceipt.yml) is the simpler option;
+# this one keeps every repository on the same revision without editing their files.
+
+name: RedReceipt
+
+on:
+  workflow_call:
+    inputs:
+      stack:
+        type: string
+        default: auto
+      test-command:
+        type: string
+        default: ''
+      setup-command:
+        type: string
+        default: ''
+      network:
+        type: string
+        default: none
+      sandbox:
+        type: string
+        default: docker
+      comment:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  redreceipt:
+    name: RedReceipt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: cxi09l/redreceipt@main
+        with:
+          stack: ${{ inputs.stack }}
+          test-command: ${{ inputs.test-command }}
+          setup-command: ${{ inputs.setup-command }}
+          network: ${{ inputs.network }}
+          sandbox: ${{ inputs.sandbox }}
+          comment: ${{ inputs.comment }}
