@@ -107,6 +107,36 @@ with the tail of both runs in collapsible blocks, so a human can tell "the test 
 
 `skipped` is why a required check is safe: a README typo or a feature pull request does not go red just for having no test.
 
+## Where prow runs the tests
+
+Some projects run pull request tests on prow presubmits rather than GitHub Actions. A shadow workflow there is a second CI surface, so scope it to what it can actually judge and say in the file what the container needs.
+
+```yaml
+on:
+  pull_request:
+    paths:
+      - '**/*_test.go'      # start with the unit tests
+      - 'pkg/**'
+jobs:
+  redreceipt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: cxi09l/redreceipt@v0.2.1   # pin by SHA if your project requires it
+        with:
+          stack: go
+          tests: '**/*_test.go'          # operator setting, never read from the pull request
+          image: ghcr.io/OWNER/go-test:1.26  # Go plus gotestsum, with a warm module cache
+          network: bridge                # only if modules are not vendored or cached
+          comment: true
+```
+
+Two things decide whether this works on a given repository:
+
+- **the image.** The container carries the toolchain and the dependencies. A repository that does not vendor needs either a warm module cache in the image or `network: bridge`.
+- **the scope.** One test command per repository, so point it at the shard you want judged (unit tests first). Receipts across every suite are noise on one screen.
+
 ## Requiring the check
 
 The job is named `RedReceipt`, so it appears as that check on every pull request.
@@ -178,4 +208,4 @@ Twenty-one tests: glob matching, classification, the verdict table, the diff che
 - The base run uses the pull request's tests against the base source. A test that only compiles against a new API fails with a build error: red, but not the same as catching the bug. The receipt shows the tail of the output so a human can tell the difference.
 - One test command per repository.
 
-MIT.
+MIT, see [LICENSE](LICENSE).
