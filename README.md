@@ -124,6 +124,8 @@ jobs:
           image: 'node:22'
 ```
 
+`sandbox` defaults to `docker`: the tests run in a container with no network. Set `sandbox: none` only when the tests need something the container cannot give them (a browser, a database, a service), and only on ephemeral runners with `permissions: contents: read` and no secrets. The job is then the boundary instead of the container, which is weaker: say so in your own docs.
+
 Start it in shadow mode (the job may fail, nothing is blocked), watch the receipts for a week, then make it a required check.
 
 ## Tests
