@@ -1,4 +1,4 @@
-# Claim Gate — design
+# RedReceipt — design
 
 ## The problem
 
@@ -38,7 +38,7 @@ That restraint is deliberate. Envoy and Kubernetes both allow AI-assisted contri
 
 **Rule 3 — a read-only bot.** The workflow needs `contents: read`. The verdict is the job status plus `$GITHUB_STEP_SUMMARY`; no write scope is required to be useful. An optional comment is posted by a separate workflow that runs on the default branch, reads an artifact, and never executes pull-request code. Never run this on `pull_request_target` with a write token: that is the configuration that turns a review bot into a remote-code-execution hole.
 
-**Rule 4 — the rules come from the base branch.** `.claim-gate.json` is read with `git show <base>:.claim-gate.json`. A pull request that edits it is ignored and flagged `config-from-pr`. Operator overrides come from the workflow file, not from the change under test.
+**Rule 4 — the rules come from the base branch.** `.redreceipt.json` is read with `git show <base>:.redreceipt.json`. A pull request that edits it is ignored and flagged `config-from-pr`. Operator overrides come from the workflow file, not from the change under test.
 
 **Rule 5 — hard limits.** Memory, CPU, PIDs, wall clock, and no network egress. A hanging or fork-bombing test dies on the limits, not on the maintainer's patience.
 
