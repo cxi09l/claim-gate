@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0     # the base commit has to be in the clone
-      - uses: cxi09l/redreceipt@main
+      - uses: cxi09l/redreceipt@v0.2.0
         with:
           # stack: go          # auto-detected; set it when detection guesses wrong
           comment: true        # post the receipt on the pull request, updated in place

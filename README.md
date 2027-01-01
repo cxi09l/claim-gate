@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: cxi09l/redreceipt@main
+      - uses: cxi09l/redreceipt@v0.2.0
         with: { comment: true }
 ```
 
@@ -42,10 +42,12 @@ Or call the [reusable workflow](.github/workflows/redreceipt.yml) so the revisio
 ```yaml
 jobs:
   redreceipt:
-    uses: cxi09l/redreceipt/.github/workflows/redreceipt.yml@main
+    uses: cxi09l/redreceipt/.github/workflows/redreceipt.yml@v0.2.0
 ```
 
 `redreceipt init --write` writes the file for you, picks the stack, and prints the badge.
+
+Pin the tag you audited (`@v0.2.0`); `@main` follows development and is not what a required check should run.
 
 Start it in shadow mode (the job may fail, nothing is blocked), watch the receipts for a week, then require the check.
 
