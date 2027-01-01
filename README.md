@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: cxi09l/redreceipt@v0.2.0
+      - uses: cxi09l/redreceipt@v0.2.1
         with: { comment: true }
 ```
 
@@ -42,7 +42,7 @@ Or call the [reusable workflow](.github/workflows/redreceipt.yml) so the revisio
 ```yaml
 jobs:
   redreceipt:
-    uses: cxi09l/redreceipt/.github/workflows/redreceipt.yml@v0.2.0
+    uses: cxi09l/redreceipt/.github/workflows/redreceipt.yml@v0.2.1
 ```
 
 `redreceipt init --write` writes the file for you, picks the stack, and prints the badge.

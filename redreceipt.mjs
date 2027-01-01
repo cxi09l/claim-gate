@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 
 const HELP = `redreceipt ${VERSION} — make a bug-fix pull request prove its own claim
 
@@ -93,7 +93,9 @@ const CONFIG_PATH = '.redreceipt.json';
 const DEFAULTS = {
   testCmd: null,
   setupCmd: null,
-  tests: ['test/**', 'tests/**', '**/*.test.*', '**/*.spec.*', '**/*_test.go', '**/test_*.py'],
+  tests: ['test/**', 'tests/**', '**/*.test.*', '**/*.spec.*', '**/*_test.go', '**/test_*.py',
+    // Node projects often keep a single suite at the root instead of *.test.* files.
+    '**/test.js', '**/test.mjs', '**/test.cjs', '**/test.ts'],
   support: ['fixtures/**', '**/fixtures/**', 'testdata/**', '**/testdata/**', '__fixtures__/**'],
   source: ['src/**', 'lib/**', 'app/**', 'pkg/**', 'cmd/**', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.go', '*.py', '*.rs', '*.java', '*.rb', '*.php', '*.c', '*.cc', '*.h'],
   docs: ['docs/**', '*.md', '**/*.md', 'LICENSE', '.github/**'],

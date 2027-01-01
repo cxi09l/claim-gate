@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2027-01-01
+
+- **A root-level `test.mjs`, `test.js`, `test.cjs` or `test.ts` now counts as a test file.** Node projects that keep one suite at the root instead of `*.test.*` files were being told they had added no test. Found on a real pull request.
+
 ## 0.2.0 — 2027-01-01
 
 One file, every language with a test runner, and the receipt where the reviewer already is.
@@ -8,7 +12,7 @@ One file, every language with a test runner, and the receipt where the reviewer 
 - **Stack presets.** `stack: auto|node|python|go|rust` detects the stack and supplies the container image and the test command, so a first run needs no configuration.
 - **`{test-dirs}` placeholder** for runners that take packages instead of files: `go test ./pkg/a ./pkg/b`.
 - **`skipped` verdict.** A change that touches no source file, or whose description makes no fix claim, passes. This is what makes the check safe to require: a README typo does not go red.
-- **Receipt as a pull request comment**, updated in place on every push (`comment: true`, needs `pull-requests: write`; the step that runs pull request code never sees the token). The comment opens with the proof line: `without the fix` fail exit 1, `with the fix` pass exit 0.
+- **Receipt as a pull request comment**, updated in place on every push (`comment: true`, needs `pull-requests: write`; the step that runs pull request code never sees the token). The comment opens with the proof line: `without the fix` ❌ exit 1 → `with the fix` ✅ exit 0.
 - **`setup-command`** for dependency installs in both trees, **`network: bridge`** as an explicit opt-in, and a **`network-blocked`** flag when a run failed because it could not reach the network.
 - **`redreceipt init`** writes the workflow for the detected stack and prints the badge.
 - **`pr.mjs`** reads the claim from the pull request title and body, and upserts the comment. Both fail soft: a missing token, a fork's read-only token or a plain push never turns a receipt into a second failure.

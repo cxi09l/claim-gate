@@ -326,3 +326,19 @@ test('a node repository without a test script gets an explicit runner in the wor
   assert.match(withRunner, /stack: node/);
   assert.match(withRunner, /test-command: 'node --test \{tests\}'/);
 });
+
+test('a root-level test.mjs counts as a test file', () => {
+  const config = {
+    tests: ['test/**', 'tests/**', '**/*.test.*', '**/*.spec.*', '**/*_test.go', '**/test_*.py',
+      '**/test.js', '**/test.mjs', '**/test.cjs', '**/test.ts'],
+    support: ['fixtures/**'],
+    source: ['*.mjs', 'src/**'],
+    docs: ['*.md'],
+  };
+  const classified = classify([
+    { status: 'modified', path: 'test.mjs' },
+    { status: 'modified', path: 'focus-audit.mjs' },
+  ], config);
+  assert.deepEqual(classified.tests, ['test.mjs']);
+  assert.deepEqual(classified.sourceFiles, ['focus-audit.mjs']);
+});
