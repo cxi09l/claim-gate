@@ -1,4 +1,4 @@
-name: Claim Gate
+name: RedReceipt
 description: Make a bug-fix pull request prove its own claim. The tests it adds or changes must fail without the fix and pass with it.
 author: cxi09l
 branding:
@@ -52,16 +52,16 @@ runs:
         CLAIM_GATE_SOURCE: ${{ inputs.source }}
       run: |
         set -euo pipefail
-        args=(--repo "$GITHUB_WORKSPACE" --head HEAD --sandbox docker --image "${{ inputs.image }}" --timeout "${{ inputs.timeout-seconds }}" --json claim-gate.json --receipt claim-gate.md)
+        args=(--repo "$GITHUB_WORKSPACE" --head HEAD --sandbox docker --image "${{ inputs.image }}" --timeout "${{ inputs.timeout-seconds }}" --json redreceipt.json --receipt redreceipt.md)
         if [ -n "${{ inputs.tests }}" ]; then args+=(--tests "${{ inputs.tests }}"); fi
         if [ -n "${{ inputs.support }}" ]; then args+=(--support "${{ inputs.support }}"); fi
         if [ -n "${{ inputs.source }}" ]; then args+=(--source "${{ inputs.source }}"); fi
         if [ -n "${{ inputs.claim-file }}" ]; then args+=(--claim "${{ inputs.claim-file }}"); fi
         set +e
-        node "${{ github.action_path }}/claim-gate.mjs" "${args[@]}" --test-cmd "${{ inputs.test-command }}"
+        node "${{ github.action_path }}/redreceipt.mjs" "${args[@]}" --test-cmd "${{ inputs.test-command }}"
         code=$?
         set -e
-        verdict=$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('claim-gate.json','utf8')).verdict)}catch(e){console.log('inconclusive')}")
+        verdict=$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('redreceipt.json','utf8')).verdict)}catch(e){console.log('inconclusive')}")
         echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
-        { echo "### Claim gate: $verdict"; echo; cat claim-gate.md 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
+        { echo "### RedReceipt gate: $verdict"; echo; cat redreceipt.md 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
         exit $code
