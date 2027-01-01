@@ -116,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: cxi09l/regression-receipt/claim-gate@main
+      - uses: cxi09l/claim-gate@main
         with:
           test-command: 'npm test -- {tests}'
           image: 'node:22'
